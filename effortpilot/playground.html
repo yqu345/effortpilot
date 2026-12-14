@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>思考强度模拟器 · EffortPilot</title>
+<style>
+:root {
+  color-scheme: light;
+  --ink: #162e2b;
+  --muted: #60736e;
+  --line: #dbe3df;
+  --accent: #007659;
+  --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font: 15px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: var(--ink);
+  background: #f5f7f5;
+}
+* { box-sizing: border-box }
+body, h1, h2, p, ul, pre { margin: 0 }
+button, input, textarea { font: inherit; color: inherit }
+button {
+  border: 0; padding: 0; background: transparent; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+}
+button:hover { color: var(--accent) }
+button:focus-visible, input:focus, textarea:focus {
+  outline: 3px solid #12a78235; outline-offset: 1px; border-color: var(--accent);
+}
+button:disabled { opacity: .5; cursor: default }
+svg { flex: none; display: block }
+.wrap { width: min(1096px, 92%); margin-inline: auto }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 12px }
+header { background: white; border-bottom: 1px solid var(--line) }
+header .wrap { min-height: 72px }
+.logo { display: flex; align-items: center; gap: 10px; font: bold 22px Arial,sans-serif; letter-spacing: -.8px }
+.local, .aux { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px }
+.local svg { color: var(--accent) }
+main { padding: 44px 0 }
+h1 { font-size: clamp(25px, 3vw, 34px); line-height: 1.35; letter-spacing: -.03em; margin-bottom: 7px }
+.intro p { color: var(--muted) }
+.grid { display: grid; gap: 24px; grid-template-columns: 1fr 1.08fr; align-items: start; margin-top: 28px }
+.card {
+  min-width: 0; border: 1px solid var(--line); border-radius: 20px; overflow: hidden;
+  background: white; box-shadow: 0 3px 8px #12393205, 0 10px 30px #12393203;
+}
+.pad { padding: 28px }
+label, h2 { display: block; font-weight: 650; font-size: 16px }
+input, textarea {
+  display: block; width: 100%; background: #fcfdfc; border: 1px solid #cdd8d2;
+  border-radius: 10px; padding: 11px 14px; margin: 9px 0 0;
+}
+input { font: 15px/1.5 var(--mono); height: 46px }
+textarea { min-height: 94px; height: 135px; resize: vertical; line-height: 1.8 }
+.presets { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 12px }
+.presets button {
+  font-size: 13px; border: 1px solid transparent; color: #455e57; background: #f2f5f3;
+  padding: 4px 10px; border-radius: 7px;
+}
+.presets button:hover, .ratios button:hover { border-color: #7abda7 }
+button[aria-pressed="true"] { background: #e6f6ee; color: #00654d; border-color: #94cdb7 }
+.field { margin-top: 25px }
+.number { position: relative; width: 115px }
+.number input { margin: 0; padding: 6px 26px 6px 10px; height: 36px }
+.number span { position: absolute; top: 5px; right: 10px; color: var(--muted); pointer-events: none }
+.ratios { display: grid; grid-template-columns: repeat(5,1fr); gap: 8px; margin: 12px 0 10px }
+.ratios button {
+  border: 1px solid var(--line); border-radius: 9px; padding: 8px 0;
+  font-size: 14px; font-weight: 550; font-variant-numeric: tabular-nums;
+}
+.ratios button[aria-pressed="true"] { background: var(--accent); color: white; border-color: var(--accent) }
+.summary { background: #103f37; color: white; padding: 28px }
+.summary h2 { font-size: 14px; color: #c4dbd4; font-weight: 500 }
+#effort { display: block; font: bold clamp(34px,4vw,48px)/1.3 var(--mono); letter-spacing: -.055em; color: #c0f498; overflow-wrap: anywhere }
+#effort.skip { font-family: inherit; font-size: 24px; line-height: 1.8; letter-spacing: 0 }
+.readout { display: flex; align-items: center; flex-wrap: wrap; gap: 18px }
+#levels { display: flex; flex: 1 0 200px; align-items: flex-end; gap: 6px; flex-wrap: wrap }
+.level {
+  flex: 1 0 42px; color: #bed9d0; font: 12px/1 var(--mono); text-align: center;
+  overflow-wrap: anywhere;
+}
+.level::before {
+  content: ""; display: block; height: var(--height); border-radius: 5px 5px 2px 2px;
+  background: #ffffff24; margin-bottom: 8px;
+}
+.level.selected { font-weight: bold; color: #c0f498 }
+.level.selected::before { background: currentColor }
+.metrics { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-top: 22px; padding-top: 17px; border-top: 1px solid #ffffff30 }
+.metrics div { display: flex; gap: 6px; align-items: baseline; color: #c4dbd4; font-size: 13px; flex-wrap: wrap; overflow-wrap: anywhere }
+.metrics b { margin-left: 2px; font: bold 19px/1.5 var(--mono); color: white }
+.details { display: flex; flex-direction: column; gap: 22px }
+ul { list-style: none; padding: 0; margin-top: 10px; display: flex; gap: 5px 20px; flex-wrap: wrap }
+li { color: #49635b; display: flex; gap: 9px; align-items: baseline; font-size: 14px; overflow-wrap: anywhere }
+li::before { content: ""; width: 6px; height: 6px; flex: none; transform: translateY(-2px); border-radius: 50%; background: #2e997e }
+#warning { background: #fff7e7; color: #835003; font-size: 13px; border-radius: 10px; padding: 10px 14px; white-space: pre-line; overflow-wrap: anywhere }
+.formats { display: flex; gap: 16px }
+.formats button { font-size: 13px; color: var(--muted); border-bottom: 2px solid transparent; padding: 7px 0; background: transparent }
+.formats button[aria-pressed="true"] { color: var(--accent); border-color: currentColor; font-weight: 650 }
+#copy { color: var(--accent); white-space: nowrap }
+pre {
+  background: #f3f6f4; border: 1px solid #e5ebe6; padding: 16px; border-radius: 9px;
+  font: 14px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: #174d40; user-select: all;
+}
+#notice { color: var(--muted); padding: 32px 26px; text-align: center; overflow-wrap: anywhere }
+#notice.error { color: #ad321d }
+[hidden] { display: none !important }
+@media (max-width: 935px) {
+  .pad, .summary { padding: 21px }
+  .grid { gap: 16px }
+  .formats { gap: 10px }
+}
+@media (max-width: 790px) {
+  .wrap { width: min(560px, 92%) }
+  header .wrap { min-height: 62px }
+  main { padding: 25px 0 }
+  .grid { grid-template-columns: 100%; margin-top: 19px }
+  .intro p { font-size: 14px }
+  .field { margin-top: 18px }
+  textarea { height: 100px }
+}
+@media (max-width: 450px) {
+  .pad, .summary { padding: 17px }
+  .readout { display: block }
+  #levels { margin-top: 12px }
+  .logo { font-size: 19px; gap: 6px }
+  .local { font-size: 12px }
+  .local svg, .presets span { display: none }
+  .presets button { padding: 4px 6px }
+  .formats button { font-size: 12px }
+  .metrics { gap: 4px 15px }
+  #copy svg { display: none }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap row">
+    <div class="logo">
+      <svg aria-hidden="true" viewBox="0 0 36 36" width="34" height="34">
+        <rect width="36" height="36" rx="10" fill="#103f37"/>
+        <path d="M8 27l6-15 14-4-5 15z" fill="#bcf498"/>
+        <path d="M8 27L28 8l-5 15z" fill="#52bd95"/>
+        <circle cx="18" cy="17.5" r="3" fill="#103f37"/>
+      </svg>
+      EffortPilot
+    </div>
+    <span class="local">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <rect x="2" y="3" width="20" height="14" rx="3"/><path d="M12 17v4m-4 0h8M8 10l3 3 5-6"/>
+      </svg>
+      本地预览 · 不调用模型
+    </span>
+  </div>
+</header>
+<main class="wrap">
+  <div class="intro">
+    <h1>思考强度模拟器</h1>
+    <p>换一项任务，或调节同一模型的倍率，比较推荐档位和请求参数。</p>
+  </div>
+  <div class="grid">
+    <section class="card pad" aria-label="任务与模型">
+      <div class="row">
+        <label for="task">任务描述</label>
+        <button class="aux" id="reset">
+          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+            <path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/>
+          </svg>重置
+        </button>
+      </div>
+      <textarea id="task" placeholder="输入要交给模型的任务…" spellcheck="false"></textarea>
+      <div class="presets" id="presets" role="group" aria-label="任务示例">
+        <span class="aux">示例</span>
+        <button data-task="把这段话翻译成英文：明天见。">翻译</button>
+        <button data-task="写一个 Python 函数给列表去重，然后写单元测试。">编写函数</button>
+        <button data-task="排查分布式系统的偶发死锁，然后写回归测试。">排查死锁</button>
+        <button data-task="排查线上支付重复扣款，分析分布式系统中的竞态条件并给出回滚方案。">线上事故</button>
+      </div>
+      <div class="field">
+        <label for="model">模型名称</label>
+        <input id="model" value="demo-model" placeholder="输入模型 ID" spellcheck="false" autocomplete="off">
+      </div>
+      <div class="field">
+        <div class="row">
+          <label for="ratio">模型倍率</label>
+          <div class="number">
+            <input type="number" id="ratio" min="0" step="any" value="1" placeholder="自动" aria-describedby="tip">
+            <span aria-hidden="true">×</span>
+          </div>
+        </div>
+        <div id="ratios" class="ratios" role="group" aria-label="常用倍率">
+          <button data-ratio="">自动</button>
+          <button data-ratio="0.5">0.5×</button>
+          <button data-ratio="1">1×</button>
+          <button data-ratio="2">2×</button>
+          <button data-ratio="4">4×</button>
+        </div>
+        <p class="aux" id="tip">选择「自动」按模型名查询倍率，也可以直接输入数值。倍率越高，选档越保守。</p>
+      </div>
+    </section>
+    <section class="card" aria-label="模拟结果">
+      <p id="notice" role="status">正在计算…</p>
+      <div id="result" hidden>
+        <div class="summary">
+          <div class="readout">
+            <div>
+              <h2>推荐思考强度</h2>
+              <output id="effort" for="task model ratio"></output>
+            </div>
+            <div id="levels" aria-label="可用档位"></div>
+          </div>
+          <div class="metrics">
+            <div>任务难度 <b id="score"></b> / 100</div>
+            <div>模型倍率 <b id="used"></b> <span id="source"></span></div>
+          </div>
+        </div>
+        <div class="details pad">
+          <div>
+            <h2>判断依据</h2>
+            <ul id="reasons"></ul>
+          </div>
+          <p id="warning" hidden></p>
+          <div>
+            <div class="row">
+              <h2>请求参数</h2>
+              <button id="copy" class="aux">
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none">
+                  <rect x="8" y="8" width="13" height="13" rx="2"/><path d="M5 16H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v1"/>
+                </svg>
+                <span id="copyLabel" aria-live="polite">复制</span>
+              </button>
+            </div>
+            <div class="formats" id="formats" role="group" aria-label="接口格式">
+              <button data-api="responses">Responses</button>
+              <button data-api="chat">Chat Completions</button>
+            </div>
+            <pre id="code"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const task = $("task"), model = $("model"), ratio = $("ratio");
+const examples = document.querySelectorAll("[data-task]");
+const ratios = document.querySelectorAll("[data-ratio]");
+const formats = document.querySelectorAll("[data-api]");
+let api = "responses", patch, debounce, request, copyTimer;
+
+function showNotice(message, error = false) {
+  $("result").hidden = true;
+  $("notice").textContent = message;
+  $("notice").classList.toggle("error", error);
+  $("notice").hidden = false;
+}
+
+function renderCode() {
+  for (const b of formats) b.setAttribute("aria-pressed", b.dataset.api === api);
+  const params = patch[api];
+  const empty = !params || !Object.keys(params).length;
+  $("copy").disabled = empty;
+  $("copyLabel").textContent = "复制";
+  $("code").textContent = empty ? "无需添加思考强度参数" : JSON.stringify(params, null, 2);
+}
+
+function render(data) {
+  $("effort").textContent = data.effort ?? "不指定";
+  $("effort").classList.toggle("skip", !data.effort);
+  $("score").textContent = data.score;
+  $("used").textContent = data.multiplier + "×";
+  $("source").textContent = data.source;
+  $("levels").replaceChildren(...data.levels.map((label, i) => {
+    const level = document.createElement("div");
+    level.textContent = label;
+    level.className = label === data.effort ? "level selected" : "level";
+    level.style.setProperty("--height", 12 + 40 * (i + 1) / data.levels.length + "px");
+    return level;
+  }));
+  $("reasons").replaceChildren(...data.reasons.map(text => {
+    const li = document.createElement("li");
+    li.textContent = text;
+    return li;
+  }));
+  $("warning").hidden = !data.warnings.length;
+  $("warning").textContent = data.warnings.join("\n");
+  patch = data.patch;
+  for (const b of formats) b.disabled = false;
+  renderCode();
+  $("notice").hidden = true;
+  $("result").hidden = false;
+}
+
+async function preview(payload, signal) {
+  const progress = setTimeout(() => showNotice("正在计算…"), 350);
+  try {
+    const response = await fetch("/preview", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload), signal,
+    });
+    const data = await response.json();
+    if (signal.aborted) return;
+    if (response.ok) render(data);
+    else showNotice(data.error || "无法计算，请检查输入。", true);
+  } catch {
+    if (!signal.aborted) showNotice("无法获取结果，请确认本地预览服务正在运行。", true);
+  } finally {
+    clearTimeout(progress);
+  }
+}
+
+function schedule(delay = 0) {
+  clearTimeout(debounce);
+  request?.abort();
+  $("copy").disabled = true;
+  for (const b of formats) b.disabled = true;
+  const multiplier = ratio.value === "" ? null : ratio.valueAsNumber;
+  for (const b of examples) b.setAttribute("aria-pressed", b.dataset.task === task.value);
+  for (const b of ratios) {
+    const active = multiplier === null ? !b.dataset.ratio : b.dataset.ratio !== "" && +b.dataset.ratio === multiplier;
+    b.setAttribute("aria-pressed", active && ratio.validity.valid);
+  }
+  if (location.protocol === "file:") return showNotice("请通过 EffortPilot 本地预览服务打开此页面。");
+  if (!task.value.trim()) return showNotice("输入任务或选择示例，即可查看推荐档位。");
+  if (!model.value.trim()) return showNotice("请填写模型名称。");
+  if (!ratio.validity.valid) return showNotice("请输入不小于 0 的倍率，或留空自动查询。", true);
+  const payload = {task: task.value, model: model.value.trim(), multiplier};
+  request = new AbortController();
+  debounce = setTimeout(() => preview(payload, request.signal), delay);
+}
+
+function reset() {
+  task.value = examples[1].dataset.task;
+  model.value = model.defaultValue;
+  ratio.value = ratio.defaultValue;
+  api = "responses";
+  schedule();
+}
+for (const b of examples) b.onclick = () => { task.value = b.dataset.task; schedule(); };
+for (const b of ratios) b.onclick = () => { ratio.value = b.dataset.ratio; schedule(); };
+for (const b of formats) b.onclick = () => { api = b.dataset.api; renderCode(); };
+for (const field of [task, model, ratio]) field.oninput = () => schedule(240);
+$("reset").onclick = reset;
+$("copy").onclick = async () => {
+  const text = $("code").textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    if (text !== $("code").textContent) return;
+    $("copyLabel").textContent = "已复制";
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents($("code"));
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    $("copyLabel").textContent = "已选中，请手动复制";
+  }
+  clearTimeout(copyTimer);
+  copyTimer = setTimeout(() => $("copyLabel").textContent = "复制", 2200);
+};
+reset();
+</script>
+</body>
+</html>

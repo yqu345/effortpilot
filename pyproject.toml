@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "effortpilot"
+version = "0.1.0"
+description = "Choose reasoning effort locally from task complexity and model cost."
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+readme = "README.md"
+dependencies = []
+
+[project.scripts]
+effortpilot = "effortpilot.__main__:main"
+
+[project.urls]
+Repository = "https://github.com/yqu345/effortpilot"
+
+[tool.setuptools]
+packages = ["effortpilot"]
+
+[tool.setuptools.package-data]
+effortpilot = ["playground.html"]

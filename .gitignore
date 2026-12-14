@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+.coverage
+.pytest_cache/
+.ruff_cache/
+.env
+.env.*
+effortpilot.toml
+!examples/effortpilot.toml
+.local/
+.DS_Store

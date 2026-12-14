@@ -1,0 +1,22 @@
+# Relative paths are resolved from this file.
+# For automatic updates, replace this path with your gateway's public
+# "https://your-gateway.example/api/pricing" endpoint.
+pricing_source = "prices.json"
+cache_seconds = 300
+
+# Optional Codex-compatible model catalog, read at startup.
+# catalog = "~/.codex/cc-switch-model-catalog.json"
+
+# Optional fallback for unlisted models. Leave unset for safe pass-through.
+# default_levels = ["low", "medium", "high"]
+
+[models."demo-model"]
+levels = ["low", "medium", "high", "xhigh"]
+
+[models."my-reasoner"]
+levels = ["medium", "high"]
+multiplier = 2.0
+
+# Disable effort injection even if a built-in profile exists.
+[models."plain-chat"]
+levels = []
