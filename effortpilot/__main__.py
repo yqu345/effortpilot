@@ -14,7 +14,9 @@ def _parser():
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
     codex = commands.add_parser("codex", help="一键接入已有的 Windows Codex 自定义提供商")
-    codex.add_argument("action", choices=("install", "status", "start", "uninstall"))
+    codex.add_argument("action", choices=("install", "status", "start", "upgrade", "probe", "uninstall"))
+    codex.add_argument("--confirm-cost", action="store_true",
+                       help="仅用于 probe，确认最多 6 次可能计费的请求，每次输出上限 96 token")
     codex.add_argument("--port", type=int, default=18765, help="安装端口，默认 18765")
     codex.add_argument("--prices", help="安装时指定倍率表，默认检测本机 CC Switch")
     decide = commands.add_parser("decide", help="预览单个任务的判断")

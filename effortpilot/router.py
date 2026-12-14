@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .difficulty import assess
 from .payload import apply_effort, can_set_effort, extract_task, patches
+from .preference import requested_level
 from .pricing import PriceSheet
 
 # Thresholds are absolute so adding a higher level never changes simpler tasks.
@@ -67,6 +68,7 @@ class Decision:
     levels: tuple[str, ...]
     reasons: tuple[str, ...]
     warnings: tuple[str, ...]
+    preferred: str | None = None
 
     def to_dict(self) -> dict:
         return {**asdict(self), "patch": patches(self.effort)}
@@ -83,16 +85,25 @@ class Router:
         self.prices = PriceSheet(pricing_source, cache_seconds) if pricing_source else None
         self.default_levels = _levels(default_levels) if default_levels is not None else ()
         self.profiles = dict(BUILTINS)
+        self.configured_levels = set()
         if catalog:
             self.profiles.update(_catalog(Path(catalog).expanduser()))
         self.ratios = {}
+        self.preferences = {}
         if models is not None and not isinstance(models, dict):
             raise ValueError("models 应为模型配置表")
         for name, profile in (models or {}).items():
-            if not isinstance(profile, dict) or profile.keys() - {"levels", "multiplier"}:
-                raise ValueError("模型配置只支持 levels 和 multiplier")
+            if not isinstance(profile, dict) or profile.keys() - {"levels", "multiplier", "preferred_effort"}:
+                raise ValueError("模型配置只支持 levels、multiplier 和 preferred_effort")
+            if "preferred_effort" in profile:
+                value = profile["preferred_effort"]
+                if not isinstance(value, str) or value not in THRESHOLDS:
+                    raise ValueError("preferred_effort 需要是有效档位")
+                self.preferences[name] = value
+                self.profiles.setdefault(name, (value,))
             if "levels" in profile:
                 self.profiles[name] = _levels(profile["levels"])
+                self.configured_levels.add(name)
             if "multiplier" in profile:
                 self.ratios[name] = _multiplier(profile["multiplier"])
 
@@ -133,7 +144,7 @@ class Router:
         return 1.0, "默认估算"
 
     def decide(self, task: str, model: str = "demo-model", *,
-               multiplier: float | None = None, levels=None) -> Decision:
+               multiplier: float | None = None, levels=None, client_effort=None) -> Decision:
         if not isinstance(model, str) or not model.strip() or len(model) > 512:
             raise ValueError("请提供有效的模型名")
         if not isinstance(task, str):
@@ -158,7 +169,23 @@ class Router:
             reasons.append("简单任务不会因低倍率升档")
 
         effort = None
-        if supported:
+        instruction = requested_level(task)
+        if client_effort is not None and (not isinstance(client_effort, str) or client_effort not in THRESHOLDS):
+            raise ValueError("客户端档位无效")
+        preferred = instruction or client_effort or self.preferences.get(model)
+        if task.lstrip().lower().startswith("[effort=auto]"):
+            preferred = None
+            reasons.append("本次任务指定自动选档")
+        if supported and preferred:
+            if preferred in ("highest", "lowest"):
+                preferred = supported[-1] if preferred == "highest" else supported[0]
+            effort = next((level for level in reversed(supported)
+                           if THRESHOLDS[level] <= THRESHOLDS[preferred]), supported[0])
+            origin = "本次任务指定" if instruction else "客户端选择" if client_effort else "模型配置指定"
+            reasons.append(f"{origin} {preferred}")
+            if preferred != effort:
+                warnings.append(f"{preferred} 不可用，改用 {effort}。")
+        elif supported:
             ceiling = max((i for i, key in enumerate(THRESHOLDS)
                            if THRESHOLDS[key] <= adjusted), default=0)
             if score >= 73 and any(THRESHOLDS[k] >= 48 for k in supported):
@@ -172,10 +199,10 @@ class Router:
         else:
             warnings.append("模型没有已知可用档位，保留原请求。可在配置中设置 levels。")
         return Decision(model, score, adjusted, effort, ratio, source, supported,
-                        tuple(reasons), tuple(warnings))
+                        tuple(reasons), tuple(warnings), preferred)
 
     def route(self, body: dict, api: str, *, override: bool = False,
-              multiplier: float | None = None) -> tuple[dict, Decision | None]:
+              multiplier: float | None = None, levels=None, client_effort=None) -> tuple[dict, Decision | None]:
         """Return a new request and optional decision. Never edit a request in place."""
         if api not in ("responses", "chat") or not isinstance(body, dict):
             raise ValueError("需要 responses 或 chat 格式的 JSON 对象")
@@ -184,5 +211,6 @@ class Router:
         if (not task or not isinstance(model, str) or not model.strip()
                 or not can_set_effort(body, api, override=override)):
             return apply_effort(body, api, None), None
-        choice = self.decide(task, model, multiplier=multiplier)
+        choice = self.decide(task, model, multiplier=multiplier, levels=levels,
+                             client_effort=client_effort)
         return apply_effort(body, api, choice.effort, override=override), choice

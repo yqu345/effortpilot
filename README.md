@@ -26,24 +26,63 @@
 
 源码、命令行和 Windows 集成需要 Python 3.11 或更新版。核心只使用标准库。Open WebUI 过滤器在已有服务内运行。
 
-### Codex 自动接入
+### Windows 版 Codex · 0.2.0
 
-适用于 `config.toml` 中已有 `[model_providers.名称]`、`base_url` 且使用 Responses HTTP 接口的用户，包括符合这些条件的 CC Switch 配置。仅使用内置 ChatGPT 登录、启用 WebSocket 或依赖自定义查询参数的配置暂不支持一键安装。
+需要 Python 3.11+（含 `pythonw.exe`），以及 `config.toml` 中已配置 `base_url`、使用 Responses HTTP 接口的自定义提供商。仅使用内置 ChatGPT 登录、启用 WebSocket 或依赖自定义查询参数时，暂不支持一键安装。
 
-1. 双击 `install-codex.cmd`，或在仓库目录运行 `python -m effortpilot codex install`。脚本先备份配置并检查本机服务，再修改当前提供商的 `base_url`。
-2. 重新打开 Codex，使它读取新地址。以后正常提问即可，Windows 登录时会自动启动后台服务。需要保留原来的上游程序，例如 CC Switch。
-3. 想恢复时双击 `restore-codex.cmd`。它会撤销接入、移除登录启动项并停止后台服务。安装后你修改的其他设置会保留。
+- **初次接入**时双击 `install-codex.cmd`，或在仓库目录运行 `python -m effortpilot codex install`。安装程序会备份配置、检查本机服务，再把当前提供商的 `base_url` 指向本机。
+- **已经安装过**的用户请在新版源码目录运行 `python -m effortpilot codex upgrade`，更新并重启后台服务。升级会保留原配置备份和登录启动项。
 
-Codex 经常会随请求发送界面上选定的固定档位，因此这项集成会**覆盖发出的档位**。界面仍可能显示原值。未知模型、没有用户文本的请求、持久推理等场景会跳过自动选档。
+安装或升级后，**完全退出并重新打开 Codex**。原来的上游程序（如 CC Switch）需要保持运行。之后正常提问即可，后台服务会在 Windows 登录时自动启动。
+
+#### 在哪里看实际档位
+
+如果 `model_catalog_json` 已指向包含当前模型的本地目录文件，集成会让 Codex 读取一份**模型目录副本**。原生模型菜单会在当前模型名后显示“自动”，并筛选可用档位。若预设档位已不可用，集成可能同步调整 `model_reasoning_effort`。原目录文件保持原样。请重启 Codex 载入更新后的菜单。没有可用目录时，仍可通过本机代理选档。
+
+**实时结果看窗口上沿的状态条**。它只在 Codex 桌面窗口位于前台且空间足够时显示，鼠标靠近会暂时隐藏。原生下拉框无法逐次跟随请求变化。
+
+#### 想自己选档时
+
+| 你想做什么 | 怎么用 |
+| --- | --- |
+| 指定本次强度 | 在提问开头写 `用 high 思考，帮我排查死锁`、`请用最高档推理，检查这个方案` 或 `[effort=low] 翻译这段话` |
+| 继续自动选档 | 平时直接提问。若要临时忽略手选或模型偏好，在开头加 `[effort=auto]` |
+| 为某个模型指定常用档位 | 在 `effortpilot.toml` 的对应模型配置段里写 `preferred_effort = "medium"`。修改后重启本机服务，可用 `upgrade-codex.cmd` |
+
+对已接入的 Codex 默认模型，优先顺序是本次明确指令、可识别的客户端手选、模型常用档位、难度与倍率自动选档。客户端发出的可用档位与安装前预设和自动调整后的预设都不同时，按手选处理。客户端没有标记是否点过菜单，手选与预设相同时请用文字指定。若指定档位不可用，会优先取不高于它的最近可用档位，仅有更高档时选最低可用档。普通代理与 SDK 默认保留客户端写死的档位。
+
+#### 怎么看状态条
+
+| 状态条 | 如何理解 |
+| --- | --- |
+| 自动 · 已验证 N/M 档 | M 个候选档位中，已有 N 个得到上游一致回报 |
+| 已选 / 回报 | “已选”是发出的档位，“回报”来自上游返回的字段。箭头表示原指定档与选档或回报不同。无法据此独立测量后台算力 |
+| Token | 本次请求的输入与输出 token 之和。一次对话可能触发多个请求 |
+| CC Switch / 估算 | 前者来自唯一匹配的 CC Switch 本地费用记录，后者按本地价格表和用量计算。两者均以美元显示，最终费用以服务商账单为准 |
+
+用量和费用均按**单次请求**显示。数据不全时显示“未知”。运行 `python -m effortpilot codex status` 可检查服务、接入、自启动状态及当前档位记录。
+
+#### 自动验证与可选校准
+
+正常使用时，代理从现有请求的响应中学习，不额外发请求。记录按**模型、中转渠道和接口**区分，有效期 7 天。只有上游明确回报与请求一致的档位才算已验证。请求成功但没回报档位时仍未证实。上游明确拒绝某档，或把它改为另一档时，后续自动选档会避开原档位。若上游明确返回整个强度参数不受支持，代理会停止给该模型和接口自动添加档位。EffortPilot 不会为换档重发本次请求。
+
+仅原上游为本机 CC Switch 回环地址（`http://127.0.0.1:端口/v1`）的 Responses 集成支持主动校准。运行 `python -m effortpilot codex probe` 可先查看当前模型、候选档位和最多请求次数，**预览不调用模型**。
+
+如愿意承担测试请求费用，再运行一次以下命令。
+
+```sh
+python -m effortpilot codex probe --confirm-cost
+```
+
+每档依次测试一次，单次校准最多发出 6 个请求，每个请求最多输出 96 个 token。遇到认证失败、限流、网络中断或服务异常会停止。不会自动重试或定期校准。校准后可运行 `python -m effortpilot codex status` 查看记录，重启 Codex 载入更新后的原生菜单。
 
 <details>
-<summary>安装位置、状态检查和故障恢复</summary>
+<summary>服务管理、配置备份与还原</summary>
 
-- 服务只监听 `127.0.0.1:18765`，可在安装时用 `--port` 更改。登录启动项名为 `EffortPilot for Codex`。
-- `%LOCALAPPDATA%\EffortPilot` 存放运行副本、`effortpilot.toml` 和原配置备份 `config-*.toml.bak`。备份可能包含原来的认证信息，请勿分享。还原后仍保留备份和运行文件。
-- `python -m effortpilot codex status` 查看运行、接入和自启动状态。若服务未运行，可执行 `python -m effortpilot codex start`。切换服务商后，外部工具可能重写地址。若 `connected` 为假，先还原再重新安装。
-- 若客户端连接失败，先运行 `python -m effortpilot codex uninstall` 并重新打开 Codex。只有手动恢复时才需要在备份中查找原提供商地址。
-- 自动检测已有的 Codex 模型目录及 CC Switch 价格库。使用其他价格源时可运行 `python -m effortpilot codex install --prices https://gateway.example/api/pricing`，请换成自己的公开地址。修改本地策略文件后下次登录生效。
+- 服务默认只监听 `127.0.0.1:18765`，可在安装时用 `--port` 更改。登录启动项名为 `EffortPilot for Codex`。服务停止时运行 `python -m effortpilot codex start`。
+- `%LOCALAPPDATA%\EffortPilot` 保存运行副本、`effortpilot.toml`、原配置备份和本机档位记录。备份可能含有原来的认证信息，请勿分享整个目录。档位记录只使用哈希标识、时间和选档结果，不保存提示词、回复正文或 API 密钥。
+- 安装时自动检测已有的模型目录和 CC Switch 价格库。也可用 `python -m effortpilot codex install --prices https://gateway.example/api/pricing` 指定自己的公开价格表。
+- 双击 `restore-codex.cmd` 或运行 `python -m effortpilot codex uninstall` 撤销接入和登录启动项，再重新打开 Codex。还原会恢复仍由集成管理的地址、目录路径和预设档位，保留其他配置改动与原始备份。若切换服务商后外部工具重写地址，`status` 中的 `connected` 可能为假，请先还原再按当前配置安装。
 
 </details>
 
@@ -87,9 +126,11 @@ python -m effortpilot serve --config examples/effortpilot.toml --upstream https:
 | --- | --- |
 | `POST /v1/responses` | 调整 `reasoning.effort`，保留摘要等设置 |
 | `POST /v1/chat/completions` | 调整 `reasoning_effort` |
-| `GET /v1/models` 和 `POST /v1/responses/compact` | 转发到同一上游 |
+| `GET /v1/models` | 转发到上游，从返回的模型列表中动态读取明确列出的思考档位 |
+| `POST /v1/responses/compact` | 转发到同一上游 |
 | `POST /preview` | 输入 `{"task":"翻译成英文：早安","model":"demo-model","multiplier":1}`，返回档位、分数、依据和参数，不调用模型 |
 | `GET /health` | 检查服务是否启动 |
+| `GET /status` | 查看当前请求的档位、用量、费用来源和档位验证记录 |
 
 只想检查效果时，运行以下命令或双击 `start-demo.cmd`。不带 `--upstream` 时只提供预览。
 
@@ -118,7 +159,9 @@ python -m effortpilot serve --config examples/effortpilot.toml --open
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 起始分数 | 0 | 8 | 12 | 23 | 48 | 73 | 90 | 97 |
 
-只使用模型配置、目录或[内置表](effortpilot/router.py)中允许的档位，缺档时选最接近的可用档位。模型名区分大小写。未登记的模型默认跳过，可在 TOML 中逐个设置 `levels`，或在确认兼容后指定 `default_levels`。空数组表示关闭。
+候选档位来自模型配置、目录或[内置表](effortpilot/router.py)。使用通用代理时，如果客户端通过代理请求 `GET /v1/models`，且响应明确列出支持的思考档位，代理还可动态识别这些档位。仅返回模型名时无法据此判断。模型名区分大小写。
+
+缺档时选择最接近的可用档位。没有已知档位、没有用户文本或使用持久推理时，代理跳过自动选档。可在 TOML 中为单个模型设置 `levels`，或在确认兼容后指定 `default_levels`。空数组表示关闭。
 
 ## 边界与开发
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "integrations/openwebui/effortpilot_filter.py"
-MODULES = ("difficulty", "payload", "ccswitch", "pricing", "router")
+MODULES = ("difficulty", "payload", "preference", "ccswitch", "pricing", "router")
 
 ADAPTER = '''
 @lru_cache(maxsize=1)

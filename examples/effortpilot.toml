@@ -16,6 +16,8 @@ levels = ["low", "medium", "high", "xhigh"]
 [models."my-reasoner"]
 levels = ["medium", "high"]
 multiplier = 2.0
+# Optional preferred level for this model. Leave unset for automatic scoring.
+# preferred_effort = "medium"
 
 # Disable effort injection even if a built-in profile exists.
 [models."plain-chat"]

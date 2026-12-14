@@ -2,7 +2,7 @@
 title: EffortPilot
 author: yqu345
 description: 按当前任务难度和模型倍率自动选择思考强度。默认仅本地计算，可在 Valves 中配置倍率表。
-version: 0.1.0
+version: 0.2.0
 license: MIT
 """
 
@@ -261,6 +261,66 @@ def patches(effort: str | None) -> dict:
     return {api: apply_effort({}, api, effort) for api in ("responses", "chat")}
 
 
+# effortpilot/preference.py
+_PREF_ALIASES = {
+    "最高": "highest", "最低": "lowest", "maximum": "highest", "minimum": "lowest",
+    "低": "low", "中": "medium", "中等": "medium", "高": "high", "超高": "xhigh",
+}
+_PREF_LEVEL = (
+    r"(none|minimal|lowest|low|medium|highest|high|xhigh|maximum|max|ultra|minimum|"
+    r"最高|最低|超高|中等|低|中|高)"
+)
+_PREF_ZH = r"(?:请(?:你)?\s*)?(?:(?:本次|这次|本轮|这轮)\s*)?(?:请|麻烦(?:你)?)?\s*"
+_PREF_EN = r"(?:please\s+)?"
+_PREF_TAG = re.compile(rf"\[\s*effort\s*[=:：]\s*{_PREF_LEVEL}\s*\]")
+_PREF_COMMANDS = (
+    re.compile(_PREF_ZH + r"(?:使用|用|选择|采用|切换到)\s*" + _PREF_LEVEL
+               + r"\s*(?:(?:档位?|级别?|强度)?\s*的?\s*(?:推理|思考)(?:强度|模式|档位)?|档位?)"),
+    re.compile(_PREF_ZH + r"(?:(?:将|把)\s*)?(?:思考|推理)(?:强度|档位|等级|级别)\s*"
+               + r"(?:(?:设置?|调|改)[为到成]|切换到|选择|使用|用|[=:：])\s*"
+               + _PREF_LEVEL + r"(?:\s*档位?)?"),
+    re.compile(_PREF_EN + r"use\s+(?:the\s+)?" + _PREF_LEVEL + r"\s+(?:reasoning|thinking)\s+effort"),
+    re.compile(_PREF_EN + r"(?:set\s+(?:the\s+)?reasoning\s+effort\s+to\s+(?:the\s+)?"
+               + r"|reasoning\s+effort\s*[=:：]\s*)" + _PREF_LEVEL),
+)
+_PREF_SEPARATOR = re.compile(
+    r"\s*(?:$|[,，。:：!！;；]|\.(?!\w)|\b(?:to|for)\s+|"
+    r"(?=(?:来|并)?(?:帮我|请|回答|分析|检查|修复|解决|处理|完成|编写|给我)))"
+)
+_PREF_MENTION = re.compile(
+    r"(?:[?？]|\(|\[|https?://|什么意思|是什么|是指|表示|代表|怎么翻译|如何翻译|"
+    r"这(?:个词|句话|条指令|种写法)|示例|例如|举例|文档|不要|不用|别用|改用|还是|或者|"
+    r"(?:means?|example|documentation|instead|or|not|is|what does|do not|don't)\b)"
+)
+
+
+def requested_level(task: str) -> str | None:
+    """Return a canonical level or a model-relative highest/lowest preference."""
+    # Only inspect a short prefix. Never search the body, quoted passages or code.
+    lines = task[:512].lstrip("\r\n").splitlines()
+    if not lines or lines[0].startswith(("    ", "\t")):
+        return None
+    line = " ".join(lines[0].lower().split())
+    match = _PREF_TAG.match(line)
+    if match:
+        rest = line[match.end():]
+    else:
+        for pattern in _PREF_COMMANDS:
+            match = pattern.match(line)
+            if match:
+                break
+        if not match:
+            return None
+        separator = _PREF_SEPARATOR.match(line, match.end())
+        if not separator:
+            return None
+        rest = line[separator.end():]
+    if _PREF_MENTION.match(rest.lstrip(" ,，。:：!！;；.")):
+        return None
+    level = match.group(1)
+    return _PREF_ALIASES.get(level, level)
+
+
 # effortpilot/ccswitch.py
 def _blank(value) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
@@ -516,6 +576,7 @@ class Decision:
     levels: tuple[str, ...]
     reasons: tuple[str, ...]
     warnings: tuple[str, ...]
+    preferred: str | None = None
 
     def to_dict(self) -> dict:
         return {**asdict(self), "patch": patches(self.effort)}
@@ -532,16 +593,25 @@ class Router:
         self.prices = PriceSheet(pricing_source, cache_seconds) if pricing_source else None
         self.default_levels = _levels(default_levels) if default_levels is not None else ()
         self.profiles = dict(BUILTINS)
+        self.configured_levels = set()
         if catalog:
             self.profiles.update(_catalog(Path(catalog).expanduser()))
         self.ratios = {}
+        self.preferences = {}
         if models is not None and not isinstance(models, dict):
             raise ValueError("models 应为模型配置表")
         for name, profile in (models or {}).items():
-            if not isinstance(profile, dict) or profile.keys() - {"levels", "multiplier"}:
-                raise ValueError("模型配置只支持 levels 和 multiplier")
+            if not isinstance(profile, dict) or profile.keys() - {"levels", "multiplier", "preferred_effort"}:
+                raise ValueError("模型配置只支持 levels、multiplier 和 preferred_effort")
+            if "preferred_effort" in profile:
+                value = profile["preferred_effort"]
+                if not isinstance(value, str) or value not in THRESHOLDS:
+                    raise ValueError("preferred_effort 需要是有效档位")
+                self.preferences[name] = value
+                self.profiles.setdefault(name, (value,))
             if "levels" in profile:
                 self.profiles[name] = _levels(profile["levels"])
+                self.configured_levels.add(name)
             if "multiplier" in profile:
                 self.ratios[name] = _multiplier(profile["multiplier"])
 
@@ -582,7 +652,7 @@ class Router:
         return 1.0, "默认估算"
 
     def decide(self, task: str, model: str = "demo-model", *,
-               multiplier: float | None = None, levels=None) -> Decision:
+               multiplier: float | None = None, levels=None, client_effort=None) -> Decision:
         if not isinstance(model, str) or not model.strip() or len(model) > 512:
             raise ValueError("请提供有效的模型名")
         if not isinstance(task, str):
@@ -607,7 +677,23 @@ class Router:
             reasons.append("简单任务不会因低倍率升档")
 
         effort = None
-        if supported:
+        instruction = requested_level(task)
+        if client_effort is not None and (not isinstance(client_effort, str) or client_effort not in THRESHOLDS):
+            raise ValueError("客户端档位无效")
+        preferred = instruction or client_effort or self.preferences.get(model)
+        if task.lstrip().lower().startswith("[effort=auto]"):
+            preferred = None
+            reasons.append("本次任务指定自动选档")
+        if supported and preferred:
+            if preferred in ("highest", "lowest"):
+                preferred = supported[-1] if preferred == "highest" else supported[0]
+            effort = next((level for level in reversed(supported)
+                           if THRESHOLDS[level] <= THRESHOLDS[preferred]), supported[0])
+            origin = "本次任务指定" if instruction else "客户端选择" if client_effort else "模型配置指定"
+            reasons.append(f"{origin} {preferred}")
+            if preferred != effort:
+                warnings.append(f"{preferred} 不可用，改用 {effort}。")
+        elif supported:
             ceiling = max((i for i, key in enumerate(THRESHOLDS)
                            if THRESHOLDS[key] <= adjusted), default=0)
             if score >= 73 and any(THRESHOLDS[k] >= 48 for k in supported):
@@ -621,10 +707,10 @@ class Router:
         else:
             warnings.append("模型没有已知可用档位，保留原请求。可在配置中设置 levels。")
         return Decision(model, score, adjusted, effort, ratio, source, supported,
-                        tuple(reasons), tuple(warnings))
+                        tuple(reasons), tuple(warnings), preferred)
 
     def route(self, body: dict, api: str, *, override: bool = False,
-              multiplier: float | None = None) -> tuple[dict, Decision | None]:
+              multiplier: float | None = None, levels=None, client_effort=None) -> tuple[dict, Decision | None]:
         """Return a new request and optional decision. Never edit a request in place."""
         if api not in ("responses", "chat") or not isinstance(body, dict):
             raise ValueError("需要 responses 或 chat 格式的 JSON 对象")
@@ -633,7 +719,8 @@ class Router:
         if (not task or not isinstance(model, str) or not model.strip()
                 or not can_set_effort(body, api, override=override)):
             return apply_effort(body, api, None), None
-        choice = self.decide(task, model, multiplier=multiplier)
+        choice = self.decide(task, model, multiplier=multiplier, levels=levels,
+                             client_effort=client_effort)
         return apply_effort(body, api, choice.effort, override=override), choice
 
 

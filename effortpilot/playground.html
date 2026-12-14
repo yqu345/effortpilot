@@ -39,6 +39,22 @@ header .wrap { min-height: 72px }
 main { padding: 44px 0 }
 h1 { font-size: clamp(25px, 3vw, 34px); line-height: 1.35; letter-spacing: -.03em; margin-bottom: 7px }
 .intro p { color: var(--muted) }
+.live {
+  margin: 22px 0 -6px; padding: 16px 20px; border: 1px solid #c9e1d6;
+  border-radius: 16px; background: #edf7f1;
+}
+.live .row { flex-wrap: wrap; gap: 4px 16px }
+.live h2 { display: flex; gap: 9px; align-items: center; font-size: 14px }
+.live h2::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent) }
+.live .aux { overflow-wrap: anywhere }
+#requestStats { display: flex; flex-wrap: wrap; gap: 5px 23px; margin: 9px 0 0 }
+#requestStats div { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap }
+#requestStats dt { font-size: 13px; color: #516c62 }
+#requestStats dd { margin: 0; font-weight: 650; font-size: 15px; font-variant-numeric: tabular-nums }
+#sentLevel { color: var(--accent) }
+#history { margin-top: 7px }
+#hint { display: block; margin-top: 8px }
+#hint code { font-family: var(--mono); color: var(--accent) }
 .grid { display: grid; gap: 24px; grid-template-columns: 1fr 1.08fr; align-items: start; margin-top: 28px }
 .card {
   min-width: 0; border: 1px solid var(--line); border-radius: 20px; overflow: hidden;
@@ -157,6 +173,19 @@ pre {
     <h1>思考强度模拟器</h1>
     <p>换一项任务，或调节同一模型的倍率，比较推荐档位和请求参数。</p>
   </div>
+  <section class="live" id="live" aria-label="最近一次模型请求" hidden>
+    <div class="row">
+      <h2 id="requestTitle">最近一次请求</h2>
+      <span class="aux" id="requestModel"></span>
+    </div>
+    <dl id="requestStats">
+      <div><dt id="levelLabel">已选</dt><dd id="sentLevel"></dd></div>
+      <div><dt>倍率</dt><dd id="sentRatio"></dd></div>
+      <div><dt>用量</dt><dd id="sentTokens"></dd></div>
+      <div><dt>单次费用</dt><dd id="sentCost"></dd></div>
+    </dl>
+    <p id="history" class="aux"></p>
+  </section>
   <div class="grid">
     <section class="card pad" aria-label="任务与模型">
       <div class="row">
@@ -167,7 +196,8 @@ pre {
           </svg>重置
         </button>
       </div>
-      <textarea id="task" placeholder="输入要交给模型的任务…" spellcheck="false"></textarea>
+      <textarea id="task" placeholder="输入要交给模型的任务…" spellcheck="false" aria-describedby="hint"></textarea>
+      <p class="aux" id="hint">在首行开头加 <code>[effort=high]</code>，可为这次任务指定思考强度。</p>
       <div class="presets" id="presets" role="group" aria-label="任务示例">
         <span class="aux">示例</span>
         <button data-task="把这段话翻译成英文：明天见。">翻译</button>
@@ -248,6 +278,96 @@ const examples = document.querySelectorAll("[data-task]");
 const ratios = document.querySelectorAll("[data-ratio]");
 const formats = document.querySelectorAll("[data-api]");
 let api = "responses", patch, debounce, request, copyTimer;
+let installedModel = "", settingsEdited = false, checking = false;
+const effortNames = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+const known = value => effortNames.includes(value);
+const count = value => Number.isSafeInteger(value) && value >= 0;
+
+function singleCost(data) {
+  const source = data.cost_source === "ccswitch" ? "CC Switch"
+    : data.cost_source === "estimate" ? "估算" : "";
+  if (!source || typeof data.usd !== "string" || !/^\d+(?:\.\d+)?$/.test(data.usd)) return "未知";
+  const amount = Number(data.usd);
+  if (!Number.isFinite(amount)) return "未知";
+  const usd = amount > 0 && amount < 0.000001 ? "<$0.000001"
+    : "$" + amount.toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 6});
+  return usd + " · " + source;
+}
+
+function evidence(data) {
+  const facts = [];
+  if (count(data.verified) && count(data.candidate_count) && data.candidate_count > 0) {
+    facts.push("近 7 天已验证 " + data.verified + "/" + data.candidate_count + " 档");
+  }
+  if (known(data.preferred) && known(data.requested) && data.preferred !== data.requested) {
+    facts.push("本次指定 " + data.preferred + "，改用 " + data.requested);
+  }
+  for (const from of effortNames) {
+    const to = data.remapped?.[from];
+    if (!known(to) || from === to) continue;
+    const action = effortNames.indexOf(to) < effortNames.indexOf(from) ? "上游降档 " : "上游改档 ";
+    facts.push(action + from + " → " + to);
+  }
+  const rejected = Array.isArray(data.rejected) ? data.rejected.filter(known) : [];
+  if (rejected.length) facts.push("已拒绝 " + rejected.join("、"));
+  return facts.join("　·　");
+}
+
+function renderLatest(data) {
+  const phase = data.phase;
+  if (!["sending", "done", "failed"].includes(phase)) {
+    $("live").hidden = true;
+    return;
+  }
+  const sending = phase === "sending";
+  const confirmed = phase === "done" && data.confirmed === true && known(data.reported);
+  const sent = known(data.requested) ? data.requested : "默认";
+  const received = confirmed ? data.reported : sent;
+  $("requestTitle").textContent = "最近一次请求 · " + (sending ? "进行中" : phase === "failed" ? "失败" : "已完成");
+  $("requestModel").textContent = installedModel;
+  $("levelLabel").textContent = confirmed ? "上游回报" : "已选";
+  $("sentLevel").textContent = confirmed && received !== sent ? sent + " → " + received : received;
+  $("sentRatio").textContent = Number.isFinite(data.multiplier) ? data.multiplier + "×" : "未知";
+  const total = data.input_tokens + data.output_tokens;
+  $("sentTokens").textContent = sending ? "等待回报"
+    : count(data.input_tokens) && count(data.output_tokens) && count(total)
+      ? total.toLocaleString("en-US") + " Token" : "未知";
+  $("sentCost").textContent = sending ? "等待回报" : singleCost(data);
+  $("history").textContent = evidence(data);
+  $("history").hidden = !$("history").textContent;
+  $("live").hidden = false;
+}
+
+async function checkStatus() {
+  if (checking || document.hidden || location.protocol === "file:") return;
+  checking = true;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const result = await fetch("/status", {
+      cache: "no-store", credentials: "omit", redirect: "error", signal: controller.signal
+    });
+    const data = result.ok && await result.json();
+    if (typeof data.instance !== "string" || !data.instance ||
+        typeof data.model !== "string" || !data.model.trim() || data.model.length > 512) {
+      $("live").hidden = true;
+      return;
+    }
+    const initial = !installedModel;
+    installedModel = data.model;
+    if (initial && !settingsEdited) {
+      model.value = installedModel;
+      ratio.value = "";
+      schedule();
+    }
+    renderLatest(data);
+  } catch {
+    $("live").hidden = true;
+  } finally {
+    clearTimeout(timer);
+    checking = false;
+  }
+}
 
 function showNotice(message, error = false) {
   $("result").hidden = true;
@@ -297,7 +417,7 @@ async function preview(payload, signal) {
   try {
     const response = await fetch("/preview", {
       method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(payload), signal,
+      body: JSON.stringify(payload), signal, credentials: "omit", redirect: "error",
     });
     const data = await response.json();
     if (signal.aborted) return;
@@ -332,15 +452,17 @@ function schedule(delay = 0) {
 
 function reset() {
   task.value = examples[1].dataset.task;
-  model.value = model.defaultValue;
-  ratio.value = ratio.defaultValue;
+  settingsEdited = false;
+  model.value = installedModel || model.defaultValue;
+  ratio.value = installedModel ? "" : ratio.defaultValue;
   api = "responses";
   schedule();
 }
 for (const b of examples) b.onclick = () => { task.value = b.dataset.task; schedule(); };
-for (const b of ratios) b.onclick = () => { ratio.value = b.dataset.ratio; schedule(); };
+for (const b of ratios) b.onclick = () => { settingsEdited = true; ratio.value = b.dataset.ratio; schedule(); };
 for (const b of formats) b.onclick = () => { api = b.dataset.api; renderCode(); };
-for (const field of [task, model, ratio]) field.oninput = () => schedule(240);
+task.oninput = () => schedule(240);
+for (const field of [model, ratio]) field.oninput = () => { settingsEdited = true; schedule(240); };
 $("reset").onclick = reset;
 $("copy").onclick = async () => {
   const text = $("code").textContent;
@@ -359,7 +481,10 @@ $("copy").onclick = async () => {
   clearTimeout(copyTimer);
   copyTimer = setTimeout(() => $("copyLabel").textContent = "复制", 2200);
 };
-reset();
+task.value = examples[1].dataset.task;
+checkStatus().finally(() => { if (!request) schedule(); });
+document.addEventListener("visibilitychange", checkStatus);
+setInterval(() => { if (installedModel) checkStatus(); }, 15000);
 </script>
 </body>
 </html>

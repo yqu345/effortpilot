@@ -5,6 +5,8 @@ import os
 import re
 import secrets
 import shutil
+import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -14,6 +16,9 @@ from contextlib import closing
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
+from .badge import start_badge
+from .live import Live
+from .native import CATALOG, RECORD, restore_settings, sync_catalog
 from .router import Router
 from .server import _upstream, make_server
 
@@ -79,15 +84,25 @@ def _save(path, content, before=None):
         tmp.unlink(missing_ok=True)
 
 
-def _healthy(state):
+def _local_json(state, path, limit=65_536):
     try:
         with closing(HTTPConnection("127.0.0.1", state["port"], timeout=1)) as client:
-            client.request("GET", "/health")
+            client.request("GET", path)
             with client.getresponse() as response:
-                return (response.status == 200
-                        and json.loads(response.read(2048)).get("instance") == state["instance"])
-    except (OSError, HTTPException, ValueError, AttributeError):
-        return False
+                if response.status == 200:
+                    raw = response.read(limit + 1)
+                    if len(raw) <= limit:
+                        data = json.loads(raw)
+                        if isinstance(data, dict):
+                            return data
+    except (OSError, HTTPException, ValueError, RecursionError):
+        pass
+    return None
+
+
+def _healthy(state):
+    data = _local_json(state, "/health", 2048)
+    return data is not None and data.get("instance") == state["instance"]
 
 
 def _startup_link(link, exe, root):
@@ -128,6 +143,102 @@ def _read_state(root):
     return json.loads((root / STATE).read_text(encoding="utf-8"))
 
 
+def _copy_package(destination):
+    destination.mkdir(exist_ok=True)
+    for item in Path(__file__).parent.iterdir():
+        if item.is_file() and item.suffix in (".py", ".html"):
+            shutil.copyfile(item, destination / item.name)
+
+
+def _available(port):
+    # A bind-only probe never sends data to another listener or enables reuse.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+        return True
+
+
+def _wait_release(port):
+    deadline = time.monotonic() + 6
+    while not _available(port):
+        if time.monotonic() >= deadline:
+            raise ValueError("等待本机服务释放端口超时")
+        time.sleep(0.1)
+
+
+def upgrade(root):
+    """Replace only the packaged runtime and rotate the running daemon's instance."""
+    state_file = root / STATE
+    raw = state_file.read_bytes()
+    old = json.loads(raw)
+    package = root / "effortpilot"
+    if (not isinstance(old, dict) or not old.get("instance")
+            or type(old.get("port")) is not int or not 1024 <= old["port"] <= 65535
+            or not isinstance(old.get("python"), str) or not Path(old["python"]).is_file()
+            or not (root / "run.py").is_file() or not package.is_dir() or package.is_symlink()):
+        raise ValueError("安装不完整，请检查原有 Python 和运行目录")
+    port = old["port"]
+    state = {**old, "instance": secrets.token_hex(8)}
+    updated = json.dumps(state).encode()
+    workspace = Path(tempfile.mkdtemp(prefix=".upgrade-", dir=root))
+    pending, previous = workspace / "new", workspace / "previous"
+    committed = False
+    try:
+        _copy_package(pending)
+        running = _healthy(old)
+        if not running and not _available(port):
+            raise ValueError("端口被占用，无法确认原有服务，未执行升级")
+        # The old daemon checks this ID after each request or two-second poll.
+        _save(state_file, updated, raw)
+        try:
+            _wait_release(port)
+            if state_file.read_bytes() != updated:
+                raise ValueError("升级期间安装状态发生改变")
+            package.rename(previous)
+            pending.rename(package)
+            _launch(root, state)
+            if not _healthy(state):
+                raise ValueError("新版服务未通过检查")
+            committed = True
+            return state
+        except BaseException as exc:
+            # Rotate back before restarting. Never signal a process by PID or port.
+            _save(state_file, raw, updated)
+            if previous.exists():
+                if package.exists():
+                    package.rename(pending)
+                previous.rename(package)
+            if running and not _healthy(old):
+                _wait_release(port)
+                _launch(root, old)
+            if isinstance(exc, Exception):
+                raise ValueError(f"升级失败，已恢复原版本。{exc}") from exc
+            raise
+    finally:
+        # Keep the only copy of the prior runtime if filesystem recovery failed.
+        if committed or not previous.exists():
+            shutil.rmtree(workspace, ignore_errors=True)
+
+
+def _cc_directory(address):
+    url = _upstream(address)
+    if (url.scheme != "http" or url.hostname != "127.0.0.1"
+            or not url.port or url.path.rstrip("/") != "/v1"):
+        return None
+    cc = Path.home() / ".cc-switch"
+    try:
+        uri = (cc / "cc-switch.db").resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as db:
+            if db.execute("SELECT 1 FROM proxy_config WHERE app_type='codex' AND listen_port=?",
+                          (url.port,)).fetchone():
+                return cc
+    except (OSError, sqlite3.Error):
+        pass
+    return None
+
+
 def run_daemon(root):
     state = _read_state(root)
     try:
@@ -135,12 +246,49 @@ def run_daemon(root):
     except (ValueError, OSError):
         # A removed catalog or invalid local file must not disconnect the client.
         router = Router()
+    try:
+        model = _parse(Path(state["config"]).read_bytes()).get("model")
+    except (ValueError, OSError):
+        model = None
+    cc = _cc_directory(state["upstream"])
+    live = Live(router, state["upstream"], root=root, model=model, cc=cc)
+    try:
+        original = _parse(Path(state["backup"]).read_bytes()).get("model_reasoning_effort")
+    except (ValueError, OSError, KeyError):
+        original = None
+    if isinstance(original, str):
+        live.presets = (original,)
+    try:
+        saved = json.loads((root / RECORD).read_bytes())
+        applied = saved.get("applied_effort") if isinstance(saved, dict) else None
+        if isinstance(applied, str):
+            live.presets += (applied,)
+    except (ValueError, OSError, RecursionError):
+        pass
+
+    def synchronize(name, report):
+        if sync_catalog(root, state, name, report):
+            data = json.loads((root / RECORD).read_bytes())
+            live.presets = tuple(v for v in (data.get("original_effort"), data.get("applied_effort"))
+                                 if isinstance(v, str))
+
+    live.on_change = synchronize
     with make_server(router, port=state["port"], upstream=state["upstream"],
-                     override=True) as server:
+                     override=True, live=live) as server:
         server.instance = state["instance"]
+        if cc and live.model:
+            key = secrets.token_urlsafe(32)
+            _save(root / "probe.key", key.encode("ascii"))
+            server.probe_key = key
+        start_badge(live.status)
         server.timeout = 2
+        # Let the installer switch the URL after its health check succeeds.
+        refresh_at = time.monotonic() + 1
         while (root / STATE).exists() and _read_state(root)["instance"] == server.instance:
             server.handle_request()
+            if time.monotonic() >= refresh_at:
+                live.refresh(live.scope())
+                refresh_at = time.monotonic() + 30
 
 
 def install(root, link, config, port, pricing=None):
@@ -176,11 +324,7 @@ def install(root, link, config, port, pricing=None):
     settings_file = root / "effortpilot.toml"
     settings_file.write_text("\n".join(settings) + "\n", encoding="utf-8")
     Router.from_toml(settings_file)
-    package = root / "effortpilot"
-    package.mkdir(exist_ok=True)
-    for item in Path(__file__).parent.iterdir():
-        if item.suffix in (".py", ".html"):
-            shutil.copyfile(item, package / item.name)
+    _copy_package(root / "effortpilot")
     (root / "run.py").write_text(
         "import sys\nfrom pathlib import Path\nroot = Path(__file__).resolve().parent\n"
         "sys.path.insert(0, str(root))\nfrom effortpilot.codex import run_daemon\nrun_daemon(root)\n",
@@ -213,17 +357,24 @@ def uninstall(root, link):
            for key, value in profiles.items()):
         raise ValueError("其他提供商仍在使用本服务，请先检查对应的 base_url")
     profile = profiles.get(name, {})
+    restored = restore_settings(root, current)
+    cleaned = restored
     if profile.get("base_url") == state["local"]:
-        cleaned = replace_url(current, name, state["local"], state["upstream"])
+        cleaned = replace_url(restored, name, state["local"], state["upstream"])
         backup = Path(state["backup"])
         if backup.is_file() and _parse(backup.read_bytes()) == _parse(cleaned):
             original = backup.read_bytes()
             # Preserve even formatting-only edits that the user made after installation.
-            if replace_url(original, name, state["upstream"], state["local"]) == current:
+            if replace_url(original, name, state["upstream"], state["local"]) == restored:
                 cleaned = original
+    if cleaned != current:
         _save(file, cleaned, current)
     link.unlink(missing_ok=True)
     (root / STATE).unlink()
+    (root / "probe.key").unlink(missing_ok=True)
+    if restored != current:
+        (root / RECORD).unlink(missing_ok=True)
+        (root / CATALOG).unlink(missing_ok=True)
     return state
 
 
@@ -238,6 +389,12 @@ def manage(args):
         print(f"已接入 Codex，新配置将在客户端重新读取设置后生效。备份位于 {state['backup']}")
     elif not (root / STATE).exists():
         print("尚未安装 Codex 集成")
+    elif args.action == "upgrade":
+        upgrade(root)
+        print("已升级并启动 Codex 集成，现有配置、备份和登录启动设置已保留。")
+    elif args.action == "probe":
+        from .probe import probe
+        print(json.dumps(probe(root, args.confirm_cost), ensure_ascii=False, indent=2))
     elif args.action == "uninstall":
         state = uninstall(root, link)
         print(f"已移除接入与登录启动，其他改动已保留。原始备份位于 {state['backup']}")
@@ -249,5 +406,10 @@ def manage(args):
         profile = config.get("model_providers", {}).get(state["provider"], {})
         active = (config.get("model_provider") == state["provider"]
                   and profile.get("base_url") == state["local"])
-        print(json.dumps(dict(running=_healthy(state), connected=active, startup=link.is_file(),
-                              port=state["port"], backup=state["backup"]), ensure_ascii=False))
+        status = dict(running=_healthy(state), connected=active, startup=link.is_file(),
+                      port=state["port"], backup=state["backup"])
+        if status["running"]:
+            live = _local_json(state, "/status")
+            if live is not None and live.get("instance", state["instance"]) == state["instance"]:
+                status["live"] = live
+        print(json.dumps(status, ensure_ascii=False))

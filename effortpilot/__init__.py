@@ -5,4 +5,4 @@ from .pricing import lookup_multiplier
 from .router import Decision, Router
 
 __all__ = ["Assessment", "Decision", "Router", "assess", "lookup_multiplier"]
-__version__ = "0.1.0"
+__version__ = "0.2.0"
