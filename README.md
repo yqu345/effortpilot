@@ -26,7 +26,7 @@
 
 源码、命令行和 Windows 集成需要 Python 3.11 或更新版。核心只使用标准库。Open WebUI 过滤器在已有服务内运行。
 
-### Windows 版 Codex · 0.2.0
+### Windows 版 Codex · 0.2.1
 
 需要 Python 3.11+（含 `pythonw.exe`），以及 `config.toml` 中已配置 `base_url`、使用 Responses HTTP 接口的自定义提供商。仅使用内置 ChatGPT 登录、启用 WebSocket 或依赖自定义查询参数时，暂不支持一键安装。
 
@@ -82,7 +82,8 @@ python -m effortpilot codex probe --confirm-cost
 - 服务默认只监听 `127.0.0.1:18765`，可在安装时用 `--port` 更改。登录启动项名为 `EffortPilot for Codex`。服务停止时运行 `python -m effortpilot codex start`。
 - `%LOCALAPPDATA%\EffortPilot` 保存运行副本、`effortpilot.toml`、原配置备份和本机档位记录。备份可能含有原来的认证信息，请勿分享整个目录。档位记录只使用哈希标识、时间和选档结果，不保存提示词、回复正文或 API 密钥。
 - 安装时自动检测已有的模型目录和 CC Switch 价格库。也可用 `python -m effortpilot codex install --prices https://gateway.example/api/pricing` 指定自己的公开价格表。
-- 双击 `restore-codex.cmd` 或运行 `python -m effortpilot codex uninstall` 撤销接入和登录启动项，再重新打开 Codex。还原会恢复仍由集成管理的地址、目录路径和预设档位，保留其他配置改动与原始备份。若切换服务商后外部工具重写地址，`status` 中的 `connected` 可能为假，请先还原再按当前配置安装。
+- 当 CC Switch 同时重新生成原模型目录和配置，且提供商、本机端口、模型和目录路径保持一致时，后台服务会尝试重新接入，沿用新预设，保留其他配置项。单独改写地址或切换其他提供商时不会强制接管。可用 `codex status` 查看 `connected`。
+- 双击 `restore-codex.cmd` 或运行 `python -m effortpilot codex uninstall` 撤销接入和登录启动项，再重新打开 Codex。还原会恢复仍由集成管理的地址、目录路径和预设档位，保留其他配置改动与原始备份。
 
 </details>
 

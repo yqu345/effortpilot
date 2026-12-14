@@ -2,7 +2,7 @@
 title: EffortPilot
 author: yqu345
 description: 按当前任务难度和模型倍率自动选择思考强度。默认仅本地计算，可在 Valves 中配置倍率表。
-version: 0.2.0
+version: 0.2.1
 license: MIT
 """
 

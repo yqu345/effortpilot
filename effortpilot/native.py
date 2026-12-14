@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import threading
 from pathlib import Path
 
@@ -143,6 +144,50 @@ def sync_catalog(root: Path, state: dict, model: str, report: dict) -> bool:
             return _sync(root, state, model, report)
         except (OSError, ValueError, KeyError, TypeError, RecursionError, RuntimeError):
             return False  # Optional native display must not block the actual request.
+
+
+def reconnect_cc(root: Path, state: dict, model: str, report: dict) -> bool:
+    """Reattach only after a paired CC Switch export for the same local profile."""
+    from .codex import _parse, _read_state, provider, replace_url
+
+    with _LOCK:
+        try:
+            config = Path(state["config"])
+            record, target = root / RECORD, root.resolve() / CATALOG
+            if any(p.is_symlink() for p in (config, record, target)):
+                return False
+            raw, prior, existing = config.read_bytes(), record.read_bytes(), target.read_bytes()
+            saved = _metadata(prior)
+            settings = _parse(raw)
+            name, url = provider(raw)
+            if (not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+/v1/?", url)
+                    or (name, url) != (state["provider"], state["upstream"])
+                    or settings.get("model") != model or model != saved["model"]
+                    or settings.get("model_catalog_json") != saved["original_path"]
+                    or _digest(existing) != saved["digest"]):
+                return False
+            source = config.parent / Path(saved["original_path"]).expanduser()
+            if (source.is_symlink() or source.resolve() != config.parent.resolve() / "cc-switch-model-catalog.json"):
+                return False
+            exported, edited = source.stat().st_mtime_ns, config.stat().st_mtime_ns
+            if (min(exported, edited) <= target.stat().st_mtime_ns
+                    or abs(exported - edited) > 2_000_000_000):
+                return False  # A manual TOML edit alone is never a signal to reconnect.
+            current = settings.get("model_reasoning_effort")
+            if current is not None and current not in THRESHOLDS:
+                return False
+            generated, effort = _generate(source.read_bytes(), model, report, current)
+            updated = replace_url(raw, name, url, state["local"])
+            updated = swap_settings(updated, saved["original_path"], str(target), current, effort)
+            saved.update(original_effort=current, applied_effort=effort, digest=_digest(generated))
+            metadata = json.dumps(saved, ensure_ascii=False, sort_keys=True).encode()
+            if ((state.get("instance") and _read_state(root)["instance"] != state["instance"])
+                    or source.stat().st_mtime_ns != exported or config.read_bytes() != raw):
+                return False
+            _commit(((target, existing, generated), (record, prior, metadata), (config, raw, updated)))
+            return True
+        except (OSError, ValueError, KeyError, TypeError, RecursionError, RuntimeError):
+            return False
 
 
 def restore_settings(root: Path, raw: bytes) -> bytes:

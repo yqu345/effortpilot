@@ -33,7 +33,7 @@ Use `http://127.0.0.1:8765/v1` with your existing authentication. Add `--overrid
 
 The proxy can discover supported levels when a client sends `GET /v1/models` through it and the upstream response explicitly lists those levels. A list of model IDs alone is insufficient. Requests without known levels or user text and requests using persistent reasoning skip automatic routing.
 
-## Codex on Windows · 0.2.0
+## Codex on Windows · 0.2.1
 
 You'll need Python 3.11+ with `pythonw.exe` and a custom provider in Codex `config.toml` with a `base_url` and the HTTP Responses API. The installer doesn't support built-in ChatGPT sign-in alone, WebSocket providers or custom query parameters.
 
@@ -78,7 +78,8 @@ Calibration sends one request per candidate in sequence, up to six requests per 
 
 - The service listens on `127.0.0.1:18765` by default. Use `--port` during installation to change it. Run `python -m effortpilot codex start` if it stops.
 - Keep `%LOCALAPPDATA%\EffortPilot` private. It contains the installed runtime, local settings, effort records and a configuration backup that may contain credentials. Effort records store hashed identifiers, timestamps and level results. They exclude prompt text, response bodies and API keys.
-- To disconnect, run `restore-codex.cmd` or `python -m effortpilot codex uninstall` and reopen Codex. This removes the startup shortcut and restores any provider URL, catalog path and effort preset still managed by the integration. Unrelated edits and your original backup remain intact. If a provider switch overwrites the local URL and `connected` becomes false, restore before reinstalling.
+- If CC Switch regenerates both the original model catalog and config together for the same provider, loopback URL and model, the daemon can reconnect and keep the updated preset. Changing the URL alone does not trigger reconnection.
+- To disconnect, run `restore-codex.cmd` or `python -m effortpilot codex uninstall` and reopen Codex. This removes the startup shortcut and restores any provider URL, catalog path and effort preset still managed by the integration. Unrelated edits and your original backup remain intact.
 
 ## Pricing and policy
 

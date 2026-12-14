@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .badge import start_badge
 from .live import Live
-from .native import CATALOG, RECORD, restore_settings, sync_catalog
+from .native import CATALOG, RECORD, reconnect_cc, restore_settings, sync_catalog
 from .router import Router
 from .server import _upstream, make_server
 
@@ -267,7 +267,9 @@ def run_daemon(root):
         pass
 
     def synchronize(name, report):
-        if sync_catalog(root, state, name, report):
+        if (sync_catalog(root, state, name, report)
+                or cc and _cc_directory(state["upstream"]) == cc
+                and reconnect_cc(root, state, name, report)):
             data = json.loads((root / RECORD).read_bytes())
             live.presets = tuple(v for v in (data.get("original_effort"), data.get("applied_effort"))
                                  if isinstance(v, str))
@@ -288,7 +290,7 @@ def run_daemon(root):
             server.handle_request()
             if time.monotonic() >= refresh_at:
                 live.refresh(live.scope())
-                refresh_at = time.monotonic() + 30
+                refresh_at = time.monotonic() + (6 if cc else 30)
 
 
 def install(root, link, config, port, pricing=None):
